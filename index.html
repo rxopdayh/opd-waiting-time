@@ -264,4 +264,291 @@
             return;
           }
 
-          // ค่าเริ่มต้นเมื่อเปิดหน้า
+          // ค่าเริ่มต้นเมื่อเปิดหน้าเว็บ: เลือกวันที่ล่าสุดตามข้อมูลที่มีในฐานข้อมูล
+          const dates = [...new Set(rawData.map(r => r.record_date))].sort();
+          const latestDate = dates[dates.length - 1];
+          if (!document.getElementById("startDate").value) {
+            document.getElementById("startDate").value = latestDate;
+          }
+          if (!document.getElementById("endDate").value) {
+            document.getElementById("endDate").value = latestDate;
+          }
+
+          const now = new Date();
+          document.getElementById("lastUpdated").textContent =
+            "อัปเดตล่าสุด: " + now.toLocaleTimeString("th-TH", { hour: "2-digit", minute: "2-digit" }) + " น.";
+
+          updateDashboard();
+        },
+        error: function() {
+          showError("ไม่สามารถดึงข้อมูลจาก Google Sheets ได้ กรุณาตรวจสอบการเชื่อมต่ออินเทอร์เน็ตหรือสิทธิ์การเผยแพร่ลิงก์ CSV");
+        }
+      });
+    }
+
+    function showError(msg) {
+      const errEl = document.getElementById("errorBanner");
+      errEl.textContent = msg;
+      errEl.classList.remove("hidden");
+      document.getElementById("lastUpdated").textContent = "โหลดข้อมูลไม่สำเร็จ";
+    }
+
+    function selectGroup(group) {
+      selectedGroup = group;
+      document.querySelectorAll("#groupButtons button").forEach(btn => {
+        if (btn.dataset.group === group) {
+          btn.className = "px-4 py-2 text-sm font-semibold bg-blue-600 text-white transition";
+        } else {
+          btn.className = "px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-200 transition";
+        }
+      });
+      updateDashboard();
+    }
+
+    function resetFilters() {
+      const dates = [...new Set(rawData.map(r => r.record_date))].sort();
+      if (dates.length) {
+        document.getElementById("startDate").value = dates[0];
+        document.getElementById("endDate").value = dates[dates.length - 1];
+      }
+      document.getElementById("dayOfWeekFilter").value = "ALL";
+      selectGroup("ALL");
+    }
+
+    function updateDashboard() {
+      const start = document.getElementById("startDate").value;
+      const end = document.getElementById("endDate").value;
+      const dow = document.getElementById("dayOfWeekFilter").value;
+
+      const dateFiltered = rawData.filter(r => {
+        if (start && r.record_date < start) return false;
+        if (end && r.record_date > end) return false;
+        if (dow !== "ALL" && r.day_of_week !== dow) return false;
+        return true;
+      });
+
+      const filtered = selectedGroup === "ALL"
+        ? dateFiltered
+        : dateFiltered.filter(r => r.queue_group === selectedGroup);
+
+      const mins = filtered.map(r => r.total_min);
+
+      document.getElementById("kpiCount").textContent = filtered.length.toLocaleString("th-TH");
+      document.getElementById("kpiAvg").textContent = mins.length ? calcMean(mins).toFixed(2) : "-";
+      document.getElementById("kpiMedian").textContent = mins.length ? calcMedian(mins).toFixed(2) : "-";
+      document.getElementById("kpiMin").textContent = mins.length ? Math.min(...mins).toFixed(2) : "-";
+      document.getElementById("kpiMax").textContent = mins.length ? Math.max(...mins).toFixed(2) : "-";
+
+      if (mins.length) {
+        const mode = calcMode(mins);
+        document.getElementById("kpiMode").textContent = mode.value;
+        document.getElementById("kpiModeSub").textContent = `นาที (พบ ${mode.count.toLocaleString("th-TH")} คิว)`;
+      } else {
+        document.getElementById("kpiMode").textContent = "-";
+        document.getElementById("kpiModeSub").textContent = "นาที (พบบ่อยสุด)";
+      }
+
+      renderHourlyChart(filtered);
+      renderTrendChart(dateFiltered);
+      renderDowChart(rawData, start, end);
+      renderCompareChart(dateFiltered);
+      renderDailyVolumeChart(dateFiltered);
+    }
+
+    function renderHourlyChart(filtered) {
+      const slots = [...new Set(filtered.map(r => r.time_slot).filter(Boolean))].sort();
+      const counts = slots.map(s => filtered.filter(r => r.time_slot === s).length);
+      const avgs = slots.map(s => {
+        const vals = filtered.filter(r => r.time_slot === s).map(r => r.total_min);
+        return vals.length ? Number(calcMean(vals).toFixed(2)) : 0;
+      });
+
+      if (hourlyChart) hourlyChart.destroy();
+      hourlyChart = new Chart(document.getElementById("hourlyChart"), {
+        data: {
+          labels: slots,
+          datasets: [
+            {
+              type: "bar",
+              label: "จำนวนคิว",
+              data: counts,
+              backgroundColor: "rgba(59, 130, 246, 0.7)",
+              borderRadius: 4,
+              yAxisID: "y"
+            },
+            {
+              type: "line",
+              label: "เวลารอเฉลี่ย (นาที)",
+              data: avgs,
+              borderColor: "#ef4444",
+              backgroundColor: "#ef4444",
+              borderWidth: 2.5,
+              tension: 0.3,
+              yAxisID: "y1"
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: "index", intersect: false },
+          scales: {
+            x: {
+              title: { display: true, text: "ช่วงเวลา (ทุก 30 นาที)" }
+            },
+            y: {
+              type: "linear",
+              position: "left",
+              beginAtZero: true,
+              title: { display: true, text: "จำนวนคิว" }
+            },
+            y1: {
+              type: "linear",
+              position: "right",
+              beginAtZero: true,
+              grid: { drawOnChartArea: false },
+              title: { display: true, text: "เวลารอเฉลี่ย (นาที)" }
+            }
+          }
+        }
+      });
+    }
+
+    function renderTrendChart(dateFiltered) {
+      const dates = [...new Set(dateFiltered.map(r => r.record_date))].sort();
+      const groups = selectedGroup === "ALL" ? ["OPD", "SSO", "SMC"] : [selectedGroup];
+
+      const datasets = groups.map(g => {
+        const data = dates.map(d => {
+          const vals = dateFiltered
+            .filter(r => r.record_date === d && r.queue_group === g)
+            .map(r => r.total_min);
+          return vals.length ? Number(calcMean(vals).toFixed(2)) : null;
+        });
+        return {
+          label: g,
+          data,
+          borderColor: GROUP_COLORS[g] || "#64748b",
+          backgroundColor: GROUP_COLORS[g] || "#64748b",
+          tension: 0.3,
+          spanGaps: true,
+          borderWidth: 2.5,
+          pointRadius: 4
+        };
+      });
+
+      if (trendChart) trendChart.destroy();
+      trendChart = new Chart(document.getElementById("trendChart"), {
+        type: "line",
+        data: { labels: dates, datasets },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: "index", intersect: false },
+          scales: {
+            y: { beginAtZero: true, title: { display: true, text: "นาที" } }
+          }
+        }
+      });
+    }
+
+    function renderDowChart(allRows, start, end) {
+      const base = allRows.filter(r => {
+        if (start && r.record_date < start) return false;
+        if (end && r.record_date > end) return false;
+        if (selectedGroup !== "ALL" && r.queue_group !== selectedGroup) return false;
+        return true;
+      });
+
+      const avgs = DAY_ORDER.map(day => {
+        const vals = base.filter(r => r.day_of_week === day).map(r => r.total_min);
+        return vals.length ? Number(calcMean(vals).toFixed(2)) : 0;
+      });
+
+      if (dowChart) dowChart.destroy();
+      dowChart = new Chart(document.getElementById("dowChart"), {
+        type: "bar",
+        data: {
+          labels: DAY_ORDER.map(d => "วัน" + d),
+          datasets: [{
+            label: "เวลารอเฉลี่ย (นาที)",
+            data: avgs,
+            backgroundColor: "#0284c7",
+            borderRadius: 6
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: {
+            y: { beginAtZero: true, title: { display: true, text: "นาที" } }
+          }
+        }
+      });
+    }
+
+    function renderCompareChart(dateFiltered) {
+      const groups = ["OPD", "SSO", "SMC"];
+      const means = groups.map(g => {
+        const vals = dateFiltered.filter(r => r.queue_group === g).map(r => r.total_min);
+        return vals.length ? Number(calcMean(vals).toFixed(2)) : 0;
+      });
+
+      if (compareChart) compareChart.destroy();
+      compareChart = new Chart(document.getElementById("compareChart"), {
+        type: "bar",
+        data: {
+          labels: groups,
+          datasets: [{
+            label: "เวลารอเฉลี่ย (นาที)",
+            data: means,
+            backgroundColor: ["#2563eb", "#059669", "#7c3aed"],
+            borderRadius: 6
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: {
+            y: { beginAtZero: true, title: { display: true, text: "นาที" } }
+          }
+        }
+      });
+    }
+
+    function renderDailyVolumeChart(dateFiltered) {
+      const dates = [...new Set(dateFiltered.map(r => r.record_date))].sort();
+      const groups = selectedGroup === "ALL" ? ["OPD", "SSO", "SMC"] : [selectedGroup];
+
+      const datasets = groups.map(g => ({
+        label: g,
+        data: dates.map(d => dateFiltered.filter(r => r.record_date === d && r.queue_group === g).length),
+        backgroundColor: GROUP_COLORS[g] || "#64748b",
+        borderRadius: 4
+      }));
+
+      if (dailyVolumeChart) dailyVolumeChart.destroy();
+      dailyVolumeChart = new Chart(document.getElementById("dailyVolumeChart"), {
+        type: "bar",
+        data: { labels: dates, datasets },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: "index", intersect: false },
+          scales: {
+            x: { stacked: true },
+            y: {
+              stacked: true,
+              beginAtZero: true,
+              title: { display: true, text: "จำนวนคิวรวม" }
+            }
+          }
+        }
+      });
+    }
+
+    fetchData();
+  </script>
+</body>
+</html>
